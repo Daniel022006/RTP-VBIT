@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>ATRO Threat Intelligence Dashboard</title>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<style>
+body{
+margin:0;
+font-family:Segoe UI, Arial;
+background:#f4f6fb;
+color:#333;
+}
+
+.topbar{
+background:#fff;
+padding:20px 30px;
+border-bottom:1px solid #e5e7eb;
+display:flex;
+justify-content:space-between;
+align-items:center;
+}
+
+button{
+padding:6px 12px;
+background:#4a6cf7;
+color:white;
+border:none;
+border-radius:6px;
+cursor:pointer;
+}
+
+.kpi-row{
+display:grid;
+grid-template-columns:repeat(5,1fr);
+gap:20px;
+padding:20px 30px;
+}
+
+.kpi-card{
+background:#fff;
+padding:15px;
+border-radius:10px;
+box-shadow:0 2px 8px rgba(0,0,0,0.05);
+height:110px;
+}
+
+.section-card{
+background:#fff;
+margin:0 30px 20px 30px;
+padding:20px;
+border-radius:10px;
+box-shadow:0 2px 8px rgba(0,0,0,0.05);
+}
+
+.chart-grid{
+display:grid;
+grid-template-columns:1fr 1fr;
+gap:20px;
+padding:0 30px 20px 30px;
+}
+
+.chart-card{
+background:#fff;
+padding:20px;
+border-radius:10px;
+box-shadow:0 2px 8px rgba(0,0,0,0.05);
+height:350px;
+display:flex;
+flex-direction:column;
+}
+
+.chart-container{
+flex:1;
+position:relative;
+}
+
+.chart-container canvas{
+position:absolute;
+top:0;
+left:0;
+right:0;
+bottom:0;
+}
+
+.table-wrapper{
+max-height:350px;
+overflow:auto;
+border:1px solid #eee;
+border-radius:8px;
+}
+
+.table-wrapper thead th{
+position:sticky;
+top:0;
+background:#fff;
+z-index:2;
+}
+
+table{
+width:100%;
+border-collapse:collapse;
+}
+
+th,td{
+padding:10px;
+border-bottom:1px solid #eee;
+font-size:14px;
+}
+
+#worldMap{
+height:400px;
+border-radius:10px;
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+<h2>ATRO Threat Intelligence Dashboard</h2>
+<button onclick="exportLogs()">Export Logs</button>
+</header>
+
+<!-- KPI -->
+<section class="kpi-row">
+<div class="kpi-card"><h4>Total</h4><h2 id="total">0</h2></div>
+<div class="kpi-card"><h4>High</h4><h2 id="high">0</h2></div>
+<div class="kpi-card"><h4>Medium</h4><h2 id="medium">0</h2></div>
+<div class="kpi-card"><h4>Low</h4><h2 id="low">0</h2></div>
+<div class="kpi-card"><h4>Top IP</h4><h3 id="top">N/A</h3></div>
+</section>
+
+<!-- Charts -->
+<section class="chart-grid">
+<div class="chart-card">
+<h3>Severity Breakdown</h3>
+<div class="chart-container">
+<canvas id="severityChart"></canvas>
+</div>
+</div>
+
+<div class="chart-card">
+<h3>Attack by Country</h3>
+<div class="chart-container">
+<canvas id="countryChart"></canvas>
+</div>
+</div>
+</section>
+
+<!-- Attack Types -->
+<section class="section-card">
+<h3>Attack Types Distribution</h3>
+<div style="height:350px; position:relative;">
+<canvas id="attackTypeChart"></canvas>
+</div>
+</section>
+
+<!-- Blocked IPs -->
+<section class="section-card">
+<h3>Blocked IP Addresses</h3>
+<ul id="blockedList"></ul>
+</section>
+
+<!-- Logs -->
+<section class="section-card">
+<h3>Live Threat Logs</h3>
+
+<div style="display:flex; justify-content:space-between; margin-bottom:10px;">
+<input type="text" id="searchInput"
+placeholder="Search IP, user, attack..."
+style="padding:6px 10px; width:250px; border:1px solid #ddd; border-radius:6px;"
+oninput="handleSearch()" />
+
+<div>
+<button onclick="prevPage()">Prev</button>
+<span id="pageInfo" style="margin:0 10px;"></span>
+<button onclick="nextPage()">Next</button>
+</div>
+</div>
+
+<div class="table-wrapper">
+<table>
+<thead>
+<tr>
+<th>Time</th>
+<th>IP</th>
+<th>User</th>
+<th>Attack</th>
+<th>Severity</th>
+</tr>
+</thead>
+<tbody id="logBody"></tbody>
+</table>
+</div>
+</section>
+
+<!-- Map -->
+<section class="section-card">
+<h3>Live Attack World Map</h3>
+<div id="worldMap"></div>
+</section>
+
+<script>
+
+let charts = {};
+let map;
+let markers = [];
+let cachedLogs = [];
+let filteredLogs = [];
+let currentPage = 1;
+let rowsPerPage = 10;
+let isSearching = false;
+
+async function fetchJSON(url){
+return fetch(url).then(r=>r.json());
+}
+
+/* MAIN REFRESH */
+async function refresh(){
+
+let logs = await fetchJSON("/logs");
+cachedLogs = logs.reverse();
+
+if(!isSearching){
+filteredLogs = [...cachedLogs];
+}
+
+updateKPIs();
+updateCharts();
+updateBlocked();
+renderTable();
+updateMap();
+}
+
+/* KPIs */
+function updateKPIs(){
+
+let high=0, medium=0, low=0;
+let ipCount={};
+let attackTypeCount={};
+
+cachedLogs.forEach(l=>{
+if(l.severity==="High") high++;
+else if(l.severity==="Medium") medium++;
+else if(l.severity==="Low") low++;
+
+ipCount[l.ip]=(ipCount[l.ip]||0)+1;
+attackTypeCount[l.attack]=(attackTypeCount[l.attack]||0)+1;
+});
+
+document.getElementById("total").innerText=cachedLogs.length;
+document.getElementById("high").innerText=high;
+document.getElementById("medium").innerText=medium;
+document.getElementById("low").innerText=low;
+
+let topIp="N/A";
+let max=0;
+for(let ip in ipCount){
+if(ipCount[ip]>max){
+max=ipCount[ip];
+topIp=ip;
+}
+}
+document.getElementById("top").innerText=topIp;
+
+createAttackTypeChart(attackTypeCount);
+}
+
+/* TABLE */
+function renderTable(){
+
+let body=document.getElementById("logBody");
+body.innerHTML="";
+
+let totalPages=Math.ceil(filteredLogs.length/rowsPerPage)||1;
+
+if(currentPage>totalPages) currentPage=totalPages;
+
+let start=(currentPage-1)*rowsPerPage;
+let end=start+rowsPerPage;
+
+filteredLogs.slice(start,end).forEach(l=>{
+body.innerHTML+=`
+<tr>
+<td>${l.timestamp||""}</td>
+<td>${l.ip}</td>
+<td>${l.user}</td>
+<td>${l.attack}</td>
+<td>${l.severity}</td>
+</tr>`;
+});
+
+document.getElementById("pageInfo").innerText=
+`Page ${currentPage} of ${totalPages}`;
+}
+
+function nextPage(){
+let totalPages=Math.ceil(filteredLogs.length/rowsPerPage);
+if(currentPage<totalPages){
+currentPage++;
+renderTable();
+}
+}
+
+function prevPage(){
+if(currentPage>1){
+currentPage--;
+renderTable();
+}
+}
+
+function handleSearch(){
+
+let value=document.getElementById("searchInput").value.trim().toLowerCase();
+
+if(value===""){
+isSearching=false;
+filteredLogs=[...cachedLogs];
+currentPage=1;
+renderTable();
+return;
+}
+
+isSearching=true;
+
+filteredLogs=cachedLogs.filter(l=>
+(l.ip && l.ip.toLowerCase().includes(value)) ||
+(l.user && l.user.toLowerCase().includes(value)) ||
+(l.attack && l.attack.toLowerCase().includes(value)) ||
+(l.severity && l.severity.toLowerCase().includes(value))
+);
+
+currentPage=1;
+renderTable();
+}
+
+/* CHARTS */
+async function updateCharts(){
+let severity=await fetchJSON("/severity-data");
+let country=await fetchJSON("/country-data");
+
+createChart("severityChart","doughnut",severity);
+createChart("countryChart","pie",country);
+}
+
+function createChart(id,type,data){
+if(charts[id]) charts[id].destroy();
+charts[id]=new Chart(document.getElementById(id),{
+type:type,
+data:{labels:Object.keys(data),
+datasets:[{data:Object.values(data),
+backgroundColor:["#ef4444","#f97316","#3b82f6","#10b981","#8b5cf6"]}]},
+options:{responsive:true,maintainAspectRatio:false}
+});
+}
+
+function createAttackTypeChart(data){
+if(charts["attackTypeChart"])
+charts["attackTypeChart"].destroy();
+
+charts["attackTypeChart"]=new Chart(
+document.getElementById("attackTypeChart"),
+{
+type:"bar",
+data:{labels:Object.keys(data),
+datasets:[{data:Object.values(data),
+backgroundColor:"#4a6cf7"}]},
+options:{responsive:true,maintainAspectRatio:false,
+scales:{y:{beginAtZero:true}}}
+});
+}
+
+/* BLOCKED */
+async function updateBlocked(){
+let blocked=await fetchJSON("/blocked");
+let list=document.getElementById("blockedList");
+list.innerHTML="";
+blocked.forEach(ip=>{
+list.innerHTML+=`<li>${ip}</li>`;
+});
+}
+
+/* MAP */
+function initMap(){
+if(map) return;
+map=L.map('worldMap').setView([20,0],2);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+}
+
+function updateMap(){
+initMap();
+markers.forEach(m=>map.removeLayer(m));
+markers=[];
+
+cachedLogs.slice(0,20).forEach(l=>{
+let lat=Math.random()*140-70;
+let lon=Math.random()*360-180;
+
+let marker=L.circleMarker([lat,lon],{
+radius:6,color:"red",
+fillColor:"red",fillOpacity:0.7
+}).bindPopup(`<b>${l.ip}</b><br>${l.attack}`)
+.addTo(map);
+
+markers.push(marker);
+});
+}
+
+function exportLogs(){
+window.open("/export","_blank");
+}
+
+refresh();
+setInterval(refresh,5000);
+
+</script>
+</body>
+</html>
